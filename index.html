@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dükkan Yer Bulucu</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; max-width: 680px; margin-inline: auto; }
+    h1 { font-size: 1.25rem; margin: 0 0 12px; }
+    .box { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+    input, textarea, button { width: 100%; border-radius: 10px; border: 1px solid #334155; padding: 11px 12px; font-size: 1rem; }
+    input, textarea { background: #0f172a; color: var(--text); margin-bottom: 10px; }
+    button { background: var(--accent); color: #0f172a; font-weight: 700; border: none; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); }
+    button.warn { background: var(--warn); color: #0f172a; }
+    .item { background: var(--card); border-left: 4px solid var(--ok); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    .loc { font-size: 1.05rem; font-weight: 700; color: #7dd3fc; margin-top: 4px; }
+    .meta { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+    .actions { display: flex; gap: 8px; margin-top: 10px; }
+    .actions button { padding: 8px 10px; font-size: 0.9rem; width: auto; flex: 1; }
+    .form-actions { display: flex; gap: 8px; }
+    .toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Dükkan Yer Bulucu</h1>
+
+  <div class="box">
+    <input id="search" placeholder="Sor / Ara: örn. erkek fiş nerede, asma duy" oninput="render()" />
+    <div id="result"></div>
+  </div>
+
+  <div class="box">
+    <strong id="formTitle">Yeni Mal / Konum Ekle</strong>
+    <input id="name" placeholder="Mal adı (örn. Erkek fiş)" />
+    <textarea id="location" rows="2" placeholder="Nerede? (örn. Perçin tezgahının yanı)"></textarea>
+    <div class="form-actions">
+      <button id="saveBtn" onclick="saveItem()">Kaydet</button>
+      <button id="cancelBtn" class="secondary" style="display:none" onclick="cancelEdit()">İptal</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <button class="secondary" onclick="exportJson()">Yedek İndir (JSON)</button>
+    <button class="secondary" onclick="document.getElementById('fileInput').click()">Yedek Yükle</button>
+    <input id="fileInput" type="file" accept="application/json" style="display:none" onchange="importJson(event)" />
+  </div>
+
+  <script>
+    const KEY = "dukkan_yer_bulucu_v2";
+    const STOP = new Set(["nerede","nerde","hani","var","mi","mı","mu","mü","ne","icin","için","olan","bu","su","şu","bir","deki","daki","te","ta"]);
+    let editingId = null;
+
+    function norm(s) {
+      return (s || "")
+        .toLowerCase()
+        .replace(/ı/g,"i").replace(/ğ/g,"g").replace(/ü/g,"u").replace(/ş/g,"s").replace(/ö/g,"o").replace(/ç/g,"c")
+        .replace(/[^a-z0-9\s]/g," ")
+        .split(/\s+/)
+        .filter(w => w && !STOP.has(w));
+    }
+
+    function load() {
+      try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { return []; }
+    }
+    function save(data) { localStorage.setItem(KEY, JSON.stringify(data)); }
+
+    function saveItem() {
+      const name = document.getElementById("name").value.trim();
+      const location = document.getElementById("location").value.trim();
+      if (!name || !location) return alert("Mal adı ve konum zorunlu.");
+
+      const data = load();
+      const updated = new Date().toLocaleDateString("tr-TR");
+
+      if (editingId !== null) {
+        const idx = data.findIndex(x => x.id === editingId);
+        if (idx !== -1) {
+          data[idx] = { ...data[idx], name, location, updated };
+        }
+        editingId = null;
+      } else {
+        data.unshift({ id: Date.now(), name, location, updated });
+      }
+
+      save(data);
+      resetForm();
+      render();
+    }
+
+    function startEdit(id) {
+      const it = load().find(x => x.id === id);
+      if (!it) return;
+      editingId = id;
+      document.getElementById("name").value = it.name;
+      document.getElementById("location").value = it.location;
+      document.getElementById("formTitle").textContent = "Konumu / Malı Düzenle";
+      document.getElementById("saveBtn").textContent = "Güncelle";
+      document.getElementById("saveBtn").className = "warn";
+      document.getElementById("cancelBtn").style.display = "block";
+      document.getElementById("location").focus();
+      document.getElementById("formTitle").scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    function cancelEdit() {
+      editingId = null;
+      resetForm();
+    }
+
+    function resetForm() {
+      document.getElementById("name").value = "";
+      document.getElementById("location").value = "";
+      document.getElementById("formTitle").textContent = "Yeni Mal / Konum Ekle";
+      document.getElementById("saveBtn").textContent = "Kaydet";
+      document.getElementById("saveBtn").className = "";
+      document.getElementById("cancelBtn").style.display = "none";
+    }
+
+    function removeItem(id) {
+      if (editingId === id) cancelEdit();
+      save(load().filter(x => x.id !== id));
+      render();
+    }
+
+    function scoreItem(item, qTokens, rawQ) {
+      const hay = norm(`${item.name} ${item.location}`);
+      const hayStr = hay.join(" ");
+      let score = 0;
+      if (rawQ && hayStr.includes(rawQ)) score += 20;
+      for (const t of qTokens) {
+        if (hay.includes(t)) score += 10;
+        else if (hay.some(h => h.startsWith(t) || t.startsWith(h.slice(0, Math.max(4, h.length - 2))))) score += 5;
+      }
+      return score;
+    }
+
+    function render() {
+      const q = document.getElementById("search").value.trim();
+      const qTokens = norm(q);
+      const rawQ = qTokens.join(" ");
+      const data = load();
+
+      const list = qTokens.length
+        ? data.map(it => ({ it, s: scoreItem(it, qTokens, rawQ) })).filter(x => x.s > 0).sort((a,b) => b.s - a.s).map(x => x.it)
+        : data;
+
+      const el = document.getElementById("result");
+      if (!list.length) {
+        el.innerHTML = `<div class="meta">Eşleşen kayıt yok. Aşağıdan ekleyebilirsin.</div>`;
+        return;
+      }
+
+      el.innerHTML = list.map(it => `
+        <div class="item">
+          <div><strong>${esc(it.name)}</strong></div>
+          <div class="loc">→ ${esc(it.location)}</div>
+          <div class="meta">Güncel: ${esc(it.updated)}</div>
+          <div class="actions">
+            <button class="secondary" onclick="startEdit(${it.id})">Düzenle</button>
+            <button class="secondary" onclick="removeItem(${it.id})">Sil</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function exportJson() {
+      const blob = new Blob([JSON.stringify(load(), null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "dukkan-konum-yedek.json";
+      a.click();
+    }
+
+    function importJson(e) {
+      const f = e.target.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try {
+          const parsed = JSON.parse(r.result);
+          if (!Array.isArray(parsed)) throw 0;
+          save(parsed);
+          render();
+        } catch { alert("Geçersiz JSON dosyası."); }
+      };
+      r.readAsText(f);
+    }
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    render();
+  </script>
+</body>
+</html>
