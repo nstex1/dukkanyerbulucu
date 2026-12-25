@@ -66,7 +66,7 @@
     <div class="modal">
       <h2>Admin Girişi</h2>
       <div id="loginErr" class="modal-err"></div>
-      <input id="loginEmail" type="email" placeholder="E-posta" autocomplete="username" />
+      <input id="loginEmail" type="text" placeholder="Kullanıcı adı" autocomplete="username" />
       <input id="loginPass" type="password" placeholder="Şifre" autocomplete="current-password" onkeydown="if(event.key==='Enter') adminLogin()" />
       <div class="form-actions">
         <button id="loginSubmitBtn" type="button" onclick="adminLogin()">Giriş Yap</button>
@@ -131,13 +131,14 @@
     }
 
     async function adminLogin() {
-      const email = document.getElementById("loginEmail").value.trim();
+      const rawUser = document.getElementById("loginEmail").value.trim();
+      const email = rawUser.includes("@") ? rawUser : `${rawUser}@dukkan.local`;
       const password = document.getElementById("loginPass").value;
       const errEl = document.getElementById("loginErr");
       const btn = document.getElementById("loginSubmitBtn");
 
-      if (!email || !password) {
-        errEl.textContent = "E-posta ve şifre zorunlu.";
+      if (!rawUser || !password) {
+        errEl.textContent = "Kullanıcı adı ve şifre zorunlu.";
         errEl.style.display = "block";
         return;
       }
