@@ -9,7 +9,9 @@
     :root { --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; max-width: 680px; margin-inline: auto; }
-    h1 { font-size: 1.25rem; margin: 0 0 6px; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+    .header button { width: auto; padding: 7px 12px; font-size: 0.85rem; }
     .status { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; }
     .box { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
     input, textarea, button { width: 100%; border-radius: 10px; border: 1px solid #334155; padding: 11px 12px; font-size: 1rem; }
@@ -25,10 +27,19 @@
     .actions button { padding: 8px 10px; font-size: 0.9rem; width: auto; flex: 1; }
     .form-actions { display: flex; gap: 8px; }
     .toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .admin-only { display: none; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.82); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal-backdrop.open { display: flex; }
+    .modal { width: 100%; max-width: 360px; background: var(--card); border: 1px solid #334155; border-radius: 14px; padding: 16px; }
+    .modal h2 { font-size: 1.05rem; margin: 0 0 12px; }
+    .modal-err { color: var(--err); font-size: 0.85rem; margin-bottom: 10px; display: none; }
   </style>
 </head>
 <body>
-  <h1>Dükkan Yer Bulucu</h1>
+  <div class="header">
+    <h1>Dükkan Yer Bulucu</h1>
+    <button id="authBtn" class="secondary" onclick="onAuthBtnClick()">Admin Girişi</button>
+  </div>
   <div id="status" class="status">Bağlanıyor...</div>
 
   <div class="box">
@@ -36,7 +47,7 @@
     <div id="result"></div>
   </div>
 
-  <div class="box">
+  <div class="box admin-only" id="formBox">
     <strong id="formTitle">Yeni Mal / Konum Ekle</strong>
     <input id="name" placeholder="Mal adı (örn. Erkek fiş)" />
     <textarea id="location" rows="2" placeholder="Nerede? (örn. Perçin tezgahının yanı)"></textarea>
@@ -51,6 +62,20 @@
     <button class="secondary" onclick="exportJson()">Yedek İndir (JSON)</button>
   </div>
 
+  <!-- Admin Giriş Modalı -->
+  <div id="loginModal" class="modal-backdrop" onclick="if(event.target === this) closeLoginModal()">
+    <div class="modal">
+      <h2>Admin Girişi</h2>
+      <div id="loginErr" class="modal-err"></div>
+      <input id="loginEmail" type="email" placeholder="E-posta (örn. admin@dukkan.local)" autocomplete="username" />
+      <input id="loginPass" type="password" placeholder="Şifre" autocomplete="current-password" onkeydown="if(event.key==='Enter') adminLogin()" />
+      <div class="form-actions">
+        <button id="loginSubmitBtn" onclick="adminLogin()">Giriş Yap</button>
+        <button class="secondary" onclick="closeLoginModal()">İptal</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const SUPABASE_URL = "https://tvvxeyyegejawpcxpcuo.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_47Jx9cIQeRhmfoAWv_KUcg_BMLJwHAr";
@@ -59,163 +84,91 @@
     const STOP = new Set(["nerede","nerde","hani","var","mi","mı","mu","mü","ne","icin","için","olan","bu","su","şu","bir","deki","daki","te","ta"]);
     let items = [];
     let editingId = null;
+    let isAdmin = false;
+    let adminEmail = null;
 
     function setStatus(msg, isErr = false) {
       const el = document.getElementById("status");
-      el.textContent = msg;
+      const modeText = isAdmin ? ` · Admin (${adminEmail})` : " · Salt okunur";
+      el.textContent = msg + (isErr ? "" : modeText);
       el.style.color = isErr ? "#ef4444" : "#94a3b8";
     }
 
-    function norm(s) {
-      return (s || "")
-        .toLowerCase()
-        .replace(/ı/g,"i").replace(/ğ/g,"g").replace(/ü/g,"u").replace(/ş/g,"s").replace(/ö/g,"o").replace(/ç/g,"c")
-        .replace(/[^a-z0-9\s]/g," ")
-        .split(/\s+/)
-        .filter(w => w && !STOP.has(w));
-    }
-
-    async function loadItems() {
-      setStatus("Liste yükleniyor...");
-      const { data, error } = await db
-        .from("items")
-        .select("*")
-        .order("updated_at", { ascending: false });
-
-      if (error) {
-        setStatus("Bağlantı hatası: " + error.message, true);
-        return;
-      }
-      items = data || [];
-      setStatus(`Çevrimiçi · ${items.length} kayıt`);
+    function updateAdminUI() {
+      document.querySelectorAll(".admin-only").forEach((el) => {
+        el.style.display = isAdmin ? "block" : "none";
+      });
+      const authBtn = document.getElementById("authBtn");
+      authBtn.textContent = isAdmin ? "Çıkış Yap" : "Admin Girişi";
+      authBtn.className = isAdmin ? "warn" : "secondary";
       render();
     }
 
-    async function saveItem() {
-      const name = document.getElementById("name").value.trim();
-      const location = document.getElementById("location").value.trim();
-      if (!name || !location) return alert("Mal adı ve konum zorunlu.");
+    async function refreshAuthState() {
+      const { data } = await db.auth.getSession();
+      isAdmin = Boolean(data.session);
+      adminEmail = data.session?.user?.email || null;
+      if (!isAdmin && editingId !== null) cancelEdit();
+      updateAdminUI();
+      if (items.length || document.getElementById("status").textContent.startsWith("Çevrimiçi")) {
+        setStatus(`Çevrimiçi · ${items.length} kayıt`);
+      }
+    }
 
-      const btn = document.getElementById("saveBtn");
-      btn.disabled = true;
-
-      let err = null;
-      if (editingId !== null) {
-        const { error } = await db
-          .from("items")
-          .update({ name, location, updated_at: new Date().toISOString() })
-          .eq("id", editingId);
-        err = error;
+    function onAuthBtnClick() {
+      if (isAdmin) {
+        adminLogout();
       } else {
-        const { error } = await db
-          .from("items")
-          .insert([{ name, location, updated_at: new Date().toISOString() }]);
-        err = error;
+        openLoginModal();
+      }
+    }
+
+    function openLoginModal() {
+      document.getElementById("loginErr").style.display = "none";
+      document.getElementById("loginModal").classList.add("open");
+      setTimeout(() => document.getElementById("loginEmail").focus(), 50);
+    }
+
+    function closeLoginModal() {
+      document.getElementById("loginModal").classList.remove("open");
+      document.getElementById("loginPass").value = "";
+    }
+
+    async function adminLogin() {
+      const email = document.getElementById("loginEmail").value.trim();
+      const password = document.getElementById("loginPass").value;
+      const errEl = document.getElementById("loginErr");
+      const btn = document.getElementById("loginSubmitBtn");
+
+      if (!email || !password) {
+        errEl.textContent = "E-posta ve şifre zorunlu.";
+        errEl.style.display = "block";
+        return;
       }
 
+      btn.disabled = true;
+      errEl.style.display = "none";
+
+      const { error } = await db.auth.signInWithPassword({ email, password });
       btn.disabled = false;
-      if (err) {
-        alert("Kaydedilemedi: " + err.message);
+
+      if (error) {
+        errEl.textContent = "Giriş başarısız: " + error.message;
+        errEl.style.display = "block";
         return;
       }
 
-      editingId = null;
-      resetForm();
-      await loadItems();
+      closeLoginModal();
+      await refreshAuthState();
     }
 
-    function startEdit(id) {
-      const it = items.find(x => x.id === id);
-      if (!it) return;
-      editingId = id;
-      document.getElementById("name").value = it.name;
-      document.getElementById("location").value = it.location;
-      document.getElementById("formTitle").textContent = "Konumu / Malı Düzenle";
-      document.getElementById("saveBtn").textContent = "Güncelle";
-      document.getElementById("saveBtn").className = "warn";
-      document.getElementById("cancelBtn").style.display = "block";
-      document.getElementById("location").focus();
-      document.getElementById("formTitle").scrollIntoView({ behavior: "smooth", block: "center" });
+    async function adminLogout() {
+      await db.auth.signOut();
+      await refreshAuthState();
     }
 
-    function cancelEdit() {
-      editingId = null;
-      resetForm();
-    }
-
-    function resetForm() {
-      document.getElementById("name").value = "";
-      document.getElementById("location").value = "";
-      document.getElementById("formTitle").textContent = "Yeni Mal / Konum Ekle";
-      document.getElementById("saveBtn").textContent = "Kaydet";
-      document.getElementById("saveBtn").className = "";
-      document.getElementById("cancelBtn").style.display = "none";
-    }
-
-    async function removeItem(id) {
-      if (!confirm("Bu kaydı silmek istediğine emin misin?")) return;
-      if (editingId === id) cancelEdit();
-      const { error } = await db.from("items").delete().eq("id", id);
-      if (error) return alert("Silinemedi: " + error.message);
-      await loadItems();
-    }
-
-    function scoreItem(item, qTokens, rawQ) {
-      const hay = norm(`${item.name} ${item.location}`);
-      const hayStr = hay.join(" ");
-      let score = 0;
-      if (rawQ && hayStr.includes(rawQ)) score += 20;
-      for (const t of qTokens) {
-        if (hay.includes(t)) score += 10;
-        else if (hay.some(h => h.startsWith(t) || t.startsWith(h.slice(0, Math.max(4, h.length - 2))))) score += 5;
-      }
-      return score;
-    }
-
-    function render() {
-      const q = document.getElementById("search").value.trim();
-      const qTokens = norm(q);
-      const rawQ = qTokens.join(" ");
-
-      const list = qTokens.length
-        ? items.map(it => ({ it, s: scoreItem(it, qTokens, rawQ) })).filter(x => x.s > 0).sort((a,b) => b.s - a.s).map(x => x.it)
-        : items;
-
-      const el = document.getElementById("result");
-      if (!list.length) {
-        el.innerHTML = `<div class="meta">Eşleşen kayıt yok.</div>`;
-        return;
-      }
-
-      el.innerHTML = list.map(it => {
-        const dt = it.updated_at ? new Date(it.updated_at).toLocaleDateString("tr-TR") : "";
-        return `
-          <div class="item">
-            <div><strong>${esc(it.name)}</strong></div>
-            <div class="loc">→ ${esc(it.location)}</div>
-            <div class="meta">Güncel: ${esc(dt)}</div>
-            <div class="actions">
-              <button class="secondary" onclick="startEdit(${it.id})">Düzenle</button>
-              <button class="secondary" onclick="removeItem(${it.id})">Sil</button>
-            </div>
-          </div>
-        `;
-      }).join("");
-    }
-
-    function exportJson() {
-      const blob = new Blob([JSON.stringify(items, null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "dukkan-konum-yedek.json";
-      a.click();
-    }
-
-    function esc(s) {
-      return String(s).replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
-    }
-
-    loadItems();
-  </script>
-</body>
-</html>
+    db.auth.onAuthStateChange((_event, session) => {
+      isAdmin = Boolean(session);
+      adminEmail = session?.user?.email || null;
+      updateAdminUI();
+    });
